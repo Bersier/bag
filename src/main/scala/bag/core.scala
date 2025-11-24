@@ -228,23 +228,72 @@ object Bag:
           randomSamplePoint(elements.tail, length - 1)
       randomSamplePoint(elements, size)
 
+    /**
+     * Implements sampling with replacement by simulating a Multinomial distribution.
+     * Uses sequential conditional Binomial distributions for generation.
+     *
+     * todo write a better version with true reals
+     */
     protected[Bag] override def randomSampleUnsafe(size: Int, generator: Random): Unsized[T] =
-      // todo write a better version with true reals
+      /**
+       * Determines the repetition count for the current element based on a conditional Binomial distribution.
+       * Calculations are performed in log-space for numerical stability against underflow.
+       *
+       * @param sampleSize the remaining sample size to fill
+       * @param elementCount the remaining number of elements/categories
+       * @return a random int sampled from B([[sampleSize]], 1 / [[elementCount]])
+       */
       inline def repetitionCount(inline sampleSize: Int, inline elementCount: Int): Int =
-        val logQ = math.log1p(-1.0 / elementCount)
-        val logR = logQ + math.log(elementCount)
+        // The per-category probability
+        val p = 1.0 / elementCount
+        // The log-probability of not selecting the element in a single trial
+        val logQ = math.log1p(-p) // q = 1 - p
+        // The log of the denominator term used in the recurrence ratio
+        val logR = logQ + math.log(elementCount) // r = (1 - p) / p
+
+        /**
+         * Inner recursive function implementing Inverse Transform Sampling (alias: consumption method).
+         *
+         * P(RepetitionCount = k) = ([[sampleSize]] choose k) * [[p]]^k^ * (1-[[p]])^([[sampleSize]] - k)^
+         *
+         * Therefore, we have the following recurrence relation between successive probabilities:
+         *
+         * P(RepetitionCount = k + 1) = P(RepetitionCount = k) * ([[sampleSize]] - k) / (k + 1) * [[p]] / (1-[[p]])
+         *
+         * @param randomDouble remaining probability mass
+         * @param logProbability log of P(RepetitionCount = [[count]])
+         * @param count running repetition count
+         */
         def repetitionCount(randomDouble: Double, logProbability: Double, count: Int): Int =
           assert(count <= sampleSize)
           val probability = math.exp(logProbability)
+          // Inverse Transform check: does randomDouble fall into the current probability mass bucket?
           if randomDouble < probability then count else
+            // Update logProbability using the recurrence relation
             val newLogProbability = logProbability + math.log((sampleSize - count) / (count + 1.0)) - logR
+            // Consume the current probability mass and recurse for the next count.
             repetitionCount(randomDouble - probability, newLogProbability, count + 1)
+
         if elementCount == 1 then sampleSize else
+          // P(RepetitionCount = 0) = q^sampleSize
           repetitionCount(generator.nextDouble(), sampleSize * logQ, 0)
+
+      /**
+       * Main recursive function: Manages the state and iterates through the list of elements/categories.
+       *
+       * @param sampleSize the remaining sample size to fill
+       * @param elementCount the remaining number of elements/categories
+       * @param elements the remaining elements
+       * @param acc the sample accumulator
+       * @return the full sample
+       */
       def randomSample(sampleSize: Int, elementCount: Int, elements: List[T], acc: List[T]): List[T] =
         if sampleSize == 0 then acc else
+          // Determine the count for the current element.
           val count = repetitionCount(sampleSize, elementCount)
+          // Recurse.
           randomSample(sampleSize - count, elementCount - 1, elements.tail, withRepeated(elements.head, count, acc))
+
       optimizedUnsafe(randomSample(size, this.size, elements, Nil), size)
 
     protected def randomSampleWithoutRepetitionsUnsafe(size: Int, generator: Random): Unsized[T] =
